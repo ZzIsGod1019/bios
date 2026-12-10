@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
 use tardis::{
     basic::{dto::TardisContext, result::TardisResult},
     db::reldb_client::{TardisRelDBClient, TardisRelDBlConnection},
@@ -7,9 +10,23 @@ use bios_basic::spi::{spi_funs::TypedSpiBsInst, spi_initializer};
 
 use crate::log_constants::{self, CONFIG_TABLE_NAME};
 
+/// 进程内已初始化完成的日志表：key 为 `schema|tag|mgr`，value 为表全限定名。
+/// 表的创建是幂等的，但每次调用都会带来 2 次 CREATE TABLE + 1 次 CREATE INDEX + 1 次 information_schema 查询，
+/// 在高频写日志的场景下这些语句会重复出现在同一次请求里，故首次成功初始化后直接复用。
+static INITIALIZED_TABLES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+
+fn initialized_tables() -> &'static Mutex<HashMap<String, String>> {
+    INITIALIZED_TABLES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 pub async fn init_table_and_conn(bs_inst: TypedSpiBsInst<'_, TardisRelDBClient>, tag: &str, ctx: &TardisContext, mgr: bool) -> TardisResult<(TardisRelDBlConnection, String)> {
-    //添加父表
     let schema_name = spi_initializer::common_pg::get_schema_name_from_context(ctx);
+    let cache_key = format!("{schema_name}|{tag}|{mgr}");
+    if let Some(table_name) = initialized_tables().lock().unwrap_or_else(|e| e.into_inner()).get(&cache_key).cloned() {
+        return Ok((bs_inst.0.conn(), table_name));
+    }
+
+    //添加父表
     bs_inst
         .0
         .conn()
@@ -68,7 +85,7 @@ pub async fn init_table_and_conn(bs_inst: TypedSpiBsInst<'_, TardisRelDBClient>,
         )
         .await?;
 
-    spi_initializer::common_pg::init_table_and_conn(
+    let (conn, table_name) = spi_initializer::common_pg::init_table_and_conn(
         bs_inst,
         ctx,
         mgr,
@@ -94,5 +111,8 @@ pub async fn init_table_and_conn(bs_inst: TypedSpiBsInst<'_, TardisRelDBClient>,
         None,
         None,
     )
-    .await
+    .await?;
+
+    initialized_tables().lock().unwrap_or_else(|e| e.into_inner()).insert(cache_key, table_name.clone());
+    Ok((conn, table_name))
 }

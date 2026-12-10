@@ -2078,6 +2078,7 @@ impl FlowInstServ {
                 .from(rbum_rel::Entity)
                 .and_where(Expr::col((rbum_rel::Entity, rbum_rel::Column::ToRbumItemId)).is_in(state_ids.clone()))
                 .and_where(Expr::col((rbum_rel::Entity, rbum_rel::Column::FromRbumId)).is_in(version_ids.clone()))
+                .and_where(Expr::col((rbum_rel::Entity, rbum_rel::Column::FromRbumKind)).eq(RbumRelFromKind::Item.to_int()))
                 .and_where(Expr::col((rbum_rel::Entity, rbum_rel::Column::Tag)).eq("FlowModelState".to_string()));
             funs.db()
                 .find_dtos::<StateExtResult>(&state_ext_query)
@@ -4710,10 +4711,9 @@ impl FlowInstServ {
         Ok(())
     }
 
-    // 修改实例的数据对象
-    async fn modify_inst_artifacts(inst_id: &str, modify_artifacts: &FlowInstArtifactsModifyReq, funs: &TardisFunsInst, ctx: &TardisContext) -> TardisResult<()> {
-        let inst = Self::get(inst_id, funs, ctx).await?;
-        let mut inst_artifacts = inst.artifacts.unwrap_or_default();
+    // 将 artifacts 的修改应用到内存中的实例对象（不写库）
+    fn apply_inst_artifacts(inst: &mut FlowInstDetailResp, modify_artifacts: &FlowInstArtifactsModifyReq) {
+        let mut inst_artifacts = inst.artifacts.take().unwrap_or_default();
         if let Some(state) = modify_artifacts.state {
             inst_artifacts.state = Some(state);
         }
@@ -4795,15 +4795,26 @@ impl FlowInstServ {
             referral_map.remove(state_id);
             inst_artifacts.referral_map = Some(referral_map);
         }
+        inst.artifacts = Some(inst_artifacts);
+    }
+
+    // 将内存中的 artifacts 一次性写库（仅更新 artifacts 与 update_time 两列）
+    async fn flush_inst_artifacts(inst: &FlowInstDetailResp, funs: &TardisFunsInst, ctx: &TardisContext) -> TardisResult<()> {
         let flow_inst = flow_inst::ActiveModel {
             id: Set(inst.id.clone()),
-            artifacts: Set(Some(inst_artifacts)),
+            artifacts: Set(Some(inst.artifacts.clone().unwrap_or_default())),
             update_time: Set(Some(Utc::now())),
             ..Default::default()
         };
         funs.db().update_one(flow_inst, ctx).await?;
-
         Ok(())
+    }
+
+    // 修改实例的数据对象
+    async fn modify_inst_artifacts(inst_id: &str, modify_artifacts: &FlowInstArtifactsModifyReq, funs: &TardisFunsInst, ctx: &TardisContext) -> TardisResult<()> {
+        let mut inst = Self::get(inst_id, funs, ctx).await?;
+        Self::apply_inst_artifacts(&mut inst, modify_artifacts);
+        Self::flush_inst_artifacts(&inst, funs, ctx).await
     }
 
     // 修改实例的数据对象（带验证，用于CI API）
@@ -5152,21 +5163,24 @@ impl FlowInstServ {
             ctx,
         )
         .await?;
-        let mut modify_artifacts = FlowInstArtifactsModifyReq {
+        let mut base_modify = FlowInstArtifactsModifyReq {
             add_his_operator: Some(ctx.owner.clone()),
             ..Default::default()
         };
         if let Some(all_vars) = &operate_req.all_vars {
             let mut curr_vars = artifacts.curr_vars.unwrap_or_default();
             curr_vars.extend(all_vars.clone());
-            modify_artifacts.curr_vars = Some(curr_vars);
+            base_modify.curr_vars = Some(curr_vars);
         }
-        Self::modify_inst_artifacts(&inst.id, &modify_artifacts, funs, ctx).await?;
+        // 读取一次实例，之后所有 artifacts 修改先在内存中累积，仅在必要时一次性写库
+        let mut work_inst = Self::get(&inst.id, funs, ctx).await?;
+        Self::apply_inst_artifacts(&mut work_inst, &base_modify);
         match operate_req.operate {
             // 转办
             FlowStateOperatorKind::Referral => {
                 if let Some(operator) = operate_req.operator.clone() {
                     if operator == ctx.owner {
+                        Self::flush_inst_artifacts(&work_inst, funs, ctx).await?;
                         return Ok(());
                     }
                     let mut modify_artifacts = FlowInstArtifactsModifyReq::default();
@@ -5184,27 +5198,27 @@ impl FlowInstServ {
                         master_account_ids.push(ctx.owner.clone());
                     }
                     modify_artifacts.add_referral_map = Some((operator.clone(), master_account_ids));
-                    Self::modify_inst_artifacts(&inst.id, &modify_artifacts, funs, ctx).await?;
+                    Self::apply_inst_artifacts(&mut work_inst, &modify_artifacts);
                 }
+                Self::flush_inst_artifacts(&work_inst, funs, ctx).await?;
             }
             // 撤销
             FlowStateOperatorKind::Revoke => {
                 let mut prev_non_auto_state_id = artifacts.prev_non_auto_state_id.unwrap_or_default();
                 let target_state_id = prev_non_auto_state_id.pop();
                 if let Some(target_state_id) = target_state_id {
-                    Self::modify_inst_artifacts(
-                        &inst.id,
+                    Self::apply_inst_artifacts(
+                        &mut work_inst,
                         &FlowInstArtifactsModifyReq {
                             prev_non_auto_state_id: Some(prev_non_auto_state_id),
                             state: Some(FlowInstStateKind::Revoke),
                             ..Default::default()
                         },
-                        funs,
-                        ctx,
-                    )
-                    .await?;
+                    );
+                    Self::flush_inst_artifacts(&work_inst, funs, ctx).await?;
                     Self::transfer_spec_state(inst, &target_state_id, funs, ctx).await?;
                 } else {
+                    Self::flush_inst_artifacts(&work_inst, funs, ctx).await?;
                     Self::abort(&inst.id, &FlowInstAbortReq { message: "".to_string() }, funs, ctx).await?;
                 }
             }
@@ -5212,8 +5226,8 @@ impl FlowInstServ {
             FlowStateOperatorKind::Submit => {
                 let mut prev_non_auto_state_id = artifacts.prev_non_auto_state_id.unwrap_or_default();
                 prev_non_auto_state_id.push(inst.current_state_id.clone());
-                Self::modify_inst_artifacts(
-                    &inst.id,
+                Self::apply_inst_artifacts(
+                    &mut work_inst,
                     &FlowInstArtifactsModifyReq {
                         add_approval_result: Some((ctx.owner.clone(), FlowApprovalResultKind::Form)),
                         form_state_map: Some(operate_req.vars.clone().unwrap_or_default()),
@@ -5222,10 +5236,8 @@ impl FlowInstServ {
                         remove_referral_map: Some(ctx.owner.clone()),
                         ..Default::default()
                     },
-                    funs,
-                    ctx,
-                )
-                .await?;
+                );
+                Self::flush_inst_artifacts(&work_inst, funs, ctx).await?;
                 if let Some(next_transition) = Self::find_next_transitions(inst, &FlowInstFindNextTransitionsReq { vars: None }, funs, ctx).await?.pop() {
                     Self::transfer(
                         inst,
@@ -5247,87 +5259,76 @@ impl FlowInstServ {
             FlowStateOperatorKind::Back => {
                 let mut prev_non_auto_state_id = artifacts.prev_non_auto_state_id.unwrap_or_default();
                 if let Some(target_state_id) = prev_non_auto_state_id.pop() {
-                    Self::modify_inst_artifacts(
-                        &inst.id,
+                    Self::apply_inst_artifacts(
+                        &mut work_inst,
                         &FlowInstArtifactsModifyReq {
                             prev_non_auto_state_id: Some(prev_non_auto_state_id),
                             state: Some(FlowInstStateKind::Back),
                             ..Default::default()
                         },
-                        funs,
-                        ctx,
-                    )
-                    .await?;
+                    );
+                    Self::flush_inst_artifacts(&work_inst, funs, ctx).await?;
                     Self::transfer_spec_state(inst, &target_state_id, funs, ctx).await?;
                 } else {
-                    Self::modify_inst_artifacts(
-                        &inst.id,
+                    Self::apply_inst_artifacts(
+                        &mut work_inst,
                         &FlowInstArtifactsModifyReq {
                             state: Some(FlowInstStateKind::Back),
                             ..Default::default()
                         },
-                        funs,
-                        ctx,
-                    )
-                    .await?;
+                    );
+                    Self::flush_inst_artifacts(&work_inst, funs, ctx).await?;
                     Self::abort(&inst.id, &FlowInstAbortReq { message: "".to_string() }, funs, ctx).await?;
                 }
             }
             // 通过
             FlowStateOperatorKind::Pass => {
-                // 重新从数据库读取最新的实例，避免并发问题
-                let latest_inst = Self::get(&inst.id, funs, ctx).await?;
-                let latest_artifacts = latest_inst.artifacts.clone().unwrap_or_default();
+                // 重新从数据库读取最新的实例，避免并发问题（本次请求的公共修改需在最新实例上重放）
+                work_inst = Self::get(&inst.id, funs, ctx).await?;
+                Self::apply_inst_artifacts(&mut work_inst, &base_modify);
+                let latest_artifacts = work_inst.artifacts.clone().unwrap_or_default();
                 let curr_operators = latest_artifacts.curr_operators.unwrap_or_default();
                 let referral_map = latest_artifacts.referral_map.clone().unwrap_or_default();
                 if !curr_operators.contains(&ctx.owner)
-                    && !referral_map.get(&latest_inst.current_state_id).map_or_else(|| false, |current_referral_map| current_referral_map.contains_key(&ctx.owner))
+                    && !referral_map.get(&work_inst.current_state_id).map_or_else(|| false, |current_referral_map| current_referral_map.contains_key(&ctx.owner))
                 {
                     return Err(funs.err().internal_error("flow_inst_serv", "operate", "flow inst operate failed", "500-flow-inst-operate-prohibited"));
                 }
                 if curr_operators.contains(&ctx.owner) {
-                    Self::modify_inst_artifacts(
-                        &inst.id,
+                    Self::apply_inst_artifacts(
+                        &mut work_inst,
                         &FlowInstArtifactsModifyReq {
                             curr_operators: Some(curr_operators.into_iter().filter(|account_id| *account_id != ctx.owner.clone()).collect_vec()),
                             add_approval_result: Some((ctx.owner.clone(), FlowApprovalResultKind::Pass)),
                             ..Default::default()
                         },
-                        funs,
-                        ctx,
-                    )
-                    .await?;
+                    );
                 }
-                if referral_map.get(&latest_inst.current_state_id).map_or_else(|| false, |current_referral_map| current_referral_map.contains_key(&ctx.owner)) {
-                    if let Some(current_referral_map) = referral_map.get(&latest_inst.current_state_id) {
+                if referral_map.get(&work_inst.current_state_id).map_or_else(|| false, |current_referral_map| current_referral_map.contains_key(&ctx.owner)) {
+                    if let Some(current_referral_map) = referral_map.get(&work_inst.current_state_id) {
                         let master_account_ids = current_referral_map.get(&ctx.owner).cloned().unwrap_or_default();
                         for master_account_id in master_account_ids {
-                            Self::modify_inst_artifacts(
-                                &inst.id,
+                            Self::apply_inst_artifacts(
+                                &mut work_inst,
                                 &FlowInstArtifactsModifyReq {
                                     add_approval_result: Some((master_account_id.clone(), FlowApprovalResultKind::Pass)),
                                     remove_referral_map: Some(ctx.owner.clone()),
                                     ..Default::default()
                                 },
-                                funs,
-                                ctx,
-                            )
-                            .await?;
+                            );
                         }
                     }
                 }
-                Self::modify_inst_artifacts(
-                    &inst.id,
+                Self::apply_inst_artifacts(
+                    &mut work_inst,
                     &FlowInstArtifactsModifyReq {
                         form_state_map: Some(operate_req.vars.clone().unwrap_or_default()),
                         ..Default::default()
                     },
-                    funs,
-                    ctx,
-                )
-                .await?;
-                let curr_inst = Self::get(&inst.id, funs, ctx).await?;
-                if Self::check_approval_cond(&curr_inst, FlowApprovalResultKind::Pass, funs, ctx).await? {
+                );
+                // 以上修改合并为一次写库，随后的审批条件校验直接使用内存中的最新结果
+                Self::flush_inst_artifacts(&work_inst, funs, ctx).await?;
+                if Self::check_approval_cond(&work_inst, FlowApprovalResultKind::Pass, funs, ctx).await? {
                     if let Some(next_transition) = Self::find_next_transitions(inst, &FlowInstFindNextTransitionsReq { vars: None }, funs, ctx).await?.pop() {
                         FlowLogServ::add_operate_log_async_task(
                             operate_req,
@@ -5341,11 +5342,11 @@ impl FlowInstServ {
                             ctx,
                         )
                         .await?;
-                        // 使用重新读取的最新实例的 artifacts
-                        let mut prev_non_auto_state_id = curr_inst.artifacts.clone().unwrap_or_default().prev_non_auto_state_id.unwrap_or_default();
-                        prev_non_auto_state_id.push(curr_inst.current_state_id.clone());
-                        Self::modify_inst_artifacts(
-                            &inst.id,
+                        // 使用内存中已完成校验的最新实例的 artifacts
+                        let mut prev_non_auto_state_id = work_inst.artifacts.clone().unwrap_or_default().prev_non_auto_state_id.unwrap_or_default();
+                        prev_non_auto_state_id.push(work_inst.current_state_id.clone());
+                        Self::apply_inst_artifacts(
+                            &mut work_inst,
                             &FlowInstArtifactsModifyReq {
                                 state: Some(FlowInstStateKind::Pass),
                                 curr_operators: Some(vec![]),
@@ -5353,10 +5354,8 @@ impl FlowInstServ {
                                 prev_non_auto_account_id: Some(ctx.owner.clone()),
                                 ..Default::default()
                             },
-                            funs,
-                            ctx,
-                        )
-                        .await?;
+                        );
+                        Self::flush_inst_artifacts(&work_inst, funs, ctx).await?;
                         if let Some(rel_inst_id) = &inst.rel_inst_id {
                             Self::transfer_root_inst(rel_inst_id, false, funs, ctx).await?;
                         } else {
@@ -5380,60 +5379,54 @@ impl FlowInstServ {
             }
             // 拒绝
             FlowStateOperatorKind::Overrule => {
-                // 重新从数据库读取最新的实例，避免并发问题
-                let latest_inst = Self::get(&inst.id, funs, ctx).await?;
-                let latest_artifacts = latest_inst.artifacts.clone().unwrap_or_default();
+                // 重新从数据库读取最新的实例，避免并发问题（本次请求的公共修改需在最新实例上重放）
+                work_inst = Self::get(&inst.id, funs, ctx).await?;
+                Self::apply_inst_artifacts(&mut work_inst, &base_modify);
+                let latest_artifacts = work_inst.artifacts.clone().unwrap_or_default();
                 let curr_operators = latest_artifacts.curr_operators.unwrap_or_default();
                 let referral_map = latest_artifacts.referral_map.unwrap_or_default();
                 if !curr_operators.contains(&ctx.owner)
-                    && !referral_map.get(&latest_inst.current_state_id).map_or_else(|| false, |current_referral_map| current_referral_map.contains_key(&ctx.owner))
+                    && !referral_map.get(&work_inst.current_state_id).map_or_else(|| false, |current_referral_map| current_referral_map.contains_key(&ctx.owner))
                 {
                     return Err(funs.err().internal_error("flow_inst_serv", "operate", "flow inst operate failed", "500-flow-inst-operate-prohibited"));
                 }
                 if curr_operators.contains(&ctx.owner) {
-                    Self::modify_inst_artifacts(
-                        &inst.id,
+                    Self::apply_inst_artifacts(
+                        &mut work_inst,
                         &FlowInstArtifactsModifyReq {
                             curr_operators: Some(curr_operators.into_iter().filter(|account_id| *account_id != ctx.owner.clone()).collect_vec()),
                             add_approval_result: Some((ctx.owner.clone(), FlowApprovalResultKind::Overrule)),
                             ..Default::default()
                         },
-                        funs,
-                        ctx,
-                    )
-                    .await?;
+                    );
                 }
-                if referral_map.get(&latest_inst.current_state_id).map_or_else(|| false, |current_referral_map| current_referral_map.contains_key(&ctx.owner)) {
-                    if let Some(current_referral_map) = referral_map.get(&latest_inst.current_state_id) {
+                if referral_map.get(&work_inst.current_state_id).map_or_else(|| false, |current_referral_map| current_referral_map.contains_key(&ctx.owner)) {
+                    if let Some(current_referral_map) = referral_map.get(&work_inst.current_state_id) {
                         let master_account_ids = current_referral_map.get(&ctx.owner).cloned().unwrap_or_default();
                         for master_account_id in master_account_ids {
-                            Self::modify_inst_artifacts(
-                                &inst.id,
+                            Self::apply_inst_artifacts(
+                                &mut work_inst,
                                 &FlowInstArtifactsModifyReq {
                                     add_approval_result: Some((master_account_id.clone(), FlowApprovalResultKind::Overrule)),
                                     remove_referral_map: Some(ctx.owner.clone()),
                                     ..Default::default()
                                 },
-                                funs,
-                                ctx,
-                            )
-                            .await?;
+                            );
                         }
                     }
                 }
-                let curr_inst = Self::get(&inst.id, funs, ctx).await?;
-                if Self::check_approval_cond(&curr_inst, FlowApprovalResultKind::Overrule, funs, ctx).await? {
-                    Self::modify_inst_artifacts(
-                        &inst.id,
+                // 审批结果合并为一次写库，随后的审批条件校验直接使用内存中的最新结果
+                Self::flush_inst_artifacts(&work_inst, funs, ctx).await?;
+                if Self::check_approval_cond(&work_inst, FlowApprovalResultKind::Overrule, funs, ctx).await? {
+                    Self::apply_inst_artifacts(
+                        &mut work_inst,
                         &FlowInstArtifactsModifyReq {
                             state: Some(FlowInstStateKind::Overrule),
                             curr_operators: Some(vec![]),
                             ..Default::default()
                         },
-                        funs,
-                        ctx,
-                    )
-                    .await?;
+                    );
+                    Self::flush_inst_artifacts(&work_inst, funs, ctx).await?;
                     FlowLogServ::add_operate_log_async_task(
                         operate_req,
                         inst,
