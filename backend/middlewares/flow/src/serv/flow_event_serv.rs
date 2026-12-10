@@ -5,15 +5,20 @@ use bios_basic::rbum::dto::rbum_filer_dto::RbumBasicFilterReq;
 use rust_decimal::{prelude::FromPrimitive, Decimal};
 use serde_json::{json, Value};
 use tardis::{
-    TardisFunsInst, basic::{dto::TardisContext, result::TardisResult}, chrono::{Local, SecondsFormat, Utc}, db::sea_orm::{
+    basic::{dto::TardisContext, result::TardisResult},
+    chrono::{Local, SecondsFormat, Utc},
+    db::sea_orm::{
         self,
         sea_query::{Expr, Query},
-    }
+    },
+    log::warn,
+    TardisFunsInst,
 };
 
 use crate::{
     domain::flow_inst,
     dto::{
+        flow_cond_dto::BasicQueryCondInfo,
         flow_external_dto::{FlowExternalCallbackOp, FlowExternalParams},
         flow_inst_dto::{FlowInstDetailResp, FlowInstTransferReq},
         flow_model_dto::{FlowModelDetailResp, FlowModelFilterReq},
@@ -21,7 +26,7 @@ use crate::{
         flow_state_dto::FlowStateFilterReq,
         flow_transition_dto::{
             FlowTransitionActionByStateChangeInfo, FlowTransitionActionByVarChangeInfo, FlowTransitionActionByVarChangeInfoChangedKind, FlowTransitionActionChangeAgg,
-            FlowTransitionActionChangeKind, FlowTransitionFrontActionInfo, FlowTransitionFrontActionRightValue, StateChangeConditionOp, TagRelKind,
+            FlowTransitionActionChangeKind, FlowTransitionFrontActionInfo, FlowTransitionFrontActionRightValue, FlowTransitionPostActionInfo, StateChangeConditionOp, TagRelKind,
         },
     },
     helper::loop_check_helper,
@@ -253,6 +258,10 @@ impl FlowEventServ {
         let mut modify_self_field_params = vec![];
 
         for post_change in post_changes {
+            if !Self::check_post_action_current_vars(&post_change, &new_inst) {
+                warn!("skip post action, current_vars not match, inst_id: {}, describe: {}", new_inst.id, post_change.describe);
+                continue;
+            }
             let post_change = FlowTransitionActionChangeAgg::from(post_change);
             match post_change.kind {
                 FlowTransitionActionChangeKind::Var => {
@@ -270,8 +279,7 @@ impl FlowEventServ {
                             .await?;
                             if !resp.rel_bus_objs.is_empty() {
                                 for rel_bus_obj_id in resp.rel_bus_objs.pop().unwrap_or_default().rel_bus_obj_ids {
-                                    let inst_id =
-                                        FlowInstServ::get_inst_ids_by_rel_business_obj_id(vec![rel_bus_obj_id.clone()], true, funs, ctx).await?.pop().unwrap_or_default();
+                                    let inst_id = FlowInstServ::get_inst_ids_by_rel_business_obj_id(vec![rel_bus_obj_id.clone()], true, funs, ctx).await?.pop().unwrap_or_default();
                                     let child_inst_detail = FlowInstServ::get(&inst_id, funs, ctx).await?;
                                     let var_change_info = Self::prepare_var_change_info(&child_inst_detail, &change_info, funs, ctx).await?;
                                     FlowExternalServ::do_modify_field(
@@ -362,6 +370,16 @@ impl FlowEventServ {
         }
 
         Ok(())
+    }
+
+    /// 判断后置动作是否命中当前实例的 current_vars。
+    /// 未配置或条件为空时视为命中；条件配置无法解析时视为命中，避免错误配置把动作丢掉。
+    fn check_post_action_current_vars(post_change: &FlowTransitionPostActionInfo, flow_inst_detail: &FlowInstDetailResp) -> bool {
+        let Some(conds) = post_change.current_vars_conds.as_ref().filter(|conds| !conds.is_empty()) else {
+            return true;
+        };
+        let check_vars = flow_inst_detail.current_vars.clone().unwrap_or_default();
+        BasicQueryCondInfo::check_or_and_conds(conds, &check_vars).unwrap_or(true)
     }
 
     // 对字段修改的配置信息进行预处理

@@ -332,6 +332,10 @@ pub struct FlowTransitionPostActionInfo {
     pub changed_val: Option<Value>,
     /// 修改方式（清空，更改内容，更改为其他字段的值，加减值等）
     pub changed_kind: Option<FlowTransitionActionByVarChangeInfoChangedKind>,
+    /// 当前实例字段条件，外层 OR、内层 AND。
+    /// 未配置或为空时始终执行；配置后仅当当前实例的 current_vars 满足条件时执行该后置动作，否则忽略。
+    #[serde(default)]
+    pub current_vars_conds: Option<Vec<Vec<BasicQueryCondInfo>>>,
 
     /// 是否可修改（前端用于判断当前配置是否可编辑）
     pub is_edit: Option<bool>,
@@ -743,7 +747,7 @@ impl FlowTransitionFrontActionInfoRelevanceRelation {
             FlowTransitionFrontActionInfoRelevanceRelation::IsNotNull => {
                 let s = left_value.as_str().to_string();
                 !(s.is_empty() || s == "[]" || s == "{}" || s == "null")
-            },
+            }
         }
     }
 }
