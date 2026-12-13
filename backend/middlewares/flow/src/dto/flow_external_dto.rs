@@ -39,6 +39,11 @@ pub struct FlowExternalReq {
     ///
     /// 当前业务ID
     pub curr_bus_obj_id: String,
+    /// Business item id that triggered this post action
+    ///
+    /// 触发本次后置动作的业务项 ID，仅 callback_op 为 PostAction 时有值
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_bus_obj_id: Option<String>,
     /// Associated [flow_instance](super::flow_inst_dto::FlowInstDetailResp) id
     ///
     /// 关联的[工作流实例](super::flow_inst_dto::FlowInstDetailResp) id

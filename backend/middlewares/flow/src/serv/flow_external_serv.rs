@@ -91,6 +91,7 @@ impl FlowExternalServ {
         original_state: Option<String>,
         original_sys_state: Option<FlowSysStateKind>,
         params: Vec<FlowExternalParams>,
+        trigger_bus_obj_id: Option<String>,
         ctx: &TardisContext,
         _funs: &TardisFunsInst,
     ) -> TardisResult<()> {
@@ -115,6 +116,7 @@ impl FlowExternalServ {
                 original_state,
                 original_sys_state,
                 params,
+                trigger_bus_obj_id,
                 &ctx_clone,
                 &funs,
             )
@@ -141,6 +143,7 @@ impl FlowExternalServ {
         original_state: Option<String>,
         original_sys_state: Option<FlowSysStateKind>,
         params: Vec<FlowExternalParams>,
+        trigger_bus_obj_id: Option<String>,
         ctx: &TardisContext,
         funs: &TardisFunsInst,
     ) -> TardisResult<FlowExternalModifyFieldResp> {
@@ -165,6 +168,11 @@ impl FlowExternalServ {
             .collect_vec();
 
         let header = Self::headers(None, funs, ctx).await?;
+        let trigger_bus_obj_id = if callback_op == Some(FlowExternalCallbackOp::PostAction) {
+            trigger_bus_obj_id
+        } else {
+            None
+        };
         let body = FlowExternalReq {
             kind: FlowExternalKind::ModifyField,
             callback_op,
@@ -173,6 +181,7 @@ impl FlowExternalServ {
             inst_id: inst_id.to_string(),
             curr_tag: tag.to_string(),
             curr_bus_obj_id: rel_business_obj_id.to_string(),
+            trigger_bus_obj_id,
             target_state,
             target_state_color,
             target_sys_state,
@@ -212,6 +221,7 @@ impl FlowExternalServ {
         manual_op: Option<bool>,
         callback_op: Option<FlowExternalCallbackOp>,
         params: Vec<FlowExternalParams>,
+        trigger_bus_obj_id: Option<String>,
         ctx: &TardisContext,
         funs: &TardisFunsInst,
     ) -> TardisResult<FlowExternalNotifyChangesResp> {
@@ -235,12 +245,18 @@ impl FlowExternalServ {
             .collect_vec();
 
         let header = Self::headers(None, funs, ctx).await?;
+        let trigger_bus_obj_id = if callback_op == Some(FlowExternalCallbackOp::PostAction) {
+            trigger_bus_obj_id
+        } else {
+            None
+        };
         let body = FlowExternalReq {
             kind: FlowExternalKind::NotifyChanges,
             callback_op,
             inst_id: inst_id.to_string(),
             curr_tag: tag.to_string(),
             curr_bus_obj_id: rel_business_obj_id.to_string(),
+            trigger_bus_obj_id,
             target_state: Some(target_state),
             target_state_color: Some(target_state_color),
             target_state_id: Some(target_state_id),

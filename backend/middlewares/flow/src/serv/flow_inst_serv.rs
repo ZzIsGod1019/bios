@@ -1778,6 +1778,7 @@ impl FlowInstServ {
                                 },
                                 false,
                                 FlowExternalCallbackOp::Auto,
+                                None,
                                 loop_check_helper::InstancesTransition::default(),
                                 ctx,
                                 funs,
@@ -2595,6 +2596,7 @@ impl FlowInstServ {
         transfer_req: &FlowInstTransferReq,
         skip_filter: bool,
         callback_kind: FlowExternalCallbackOp,
+        trigger_bus_obj_id: Option<String>,
         modified_instance_transations: loop_check_helper::InstancesTransition,
         ctx: &TardisContext,
         funs: &TardisFunsInst,
@@ -2607,7 +2609,7 @@ impl FlowInstServ {
             return Self::gen_transfer_resp(flow_inst_detail, &flow_inst_detail.current_state_id, ctx, funs).await;
         }
 
-        let result = Self::do_transfer(flow_inst_detail, transfer_req, skip_filter, callback_kind, funs, ctx).await;
+        let result = Self::do_transfer(flow_inst_detail, transfer_req, skip_filter, callback_kind, trigger_bus_obj_id, funs, ctx).await;
         let new_inst_detail = Self::get(&flow_inst_detail.id, funs, ctx).await?;
         Self::auto_transfer(&flow_inst_detail.id, modified_instance_transations_cp.clone(), funs, ctx).await?;
 
@@ -2866,6 +2868,7 @@ impl FlowInstServ {
         transfer_req: &FlowInstTransferReq,
         skip_filter: bool,
         callback_kind: FlowExternalCallbackOp,
+        trigger_bus_obj_id: Option<String>,
         funs: &TardisFunsInst,
         ctx: &TardisContext,
     ) -> TardisResult<FlowInstTransferResp> {
@@ -3037,6 +3040,7 @@ impl FlowInstServ {
             let manual_op = Some(!(callback_kind == FlowExternalCallbackOp::PostAction || callback_kind == FlowExternalCallbackOp::ConditionalTrigger));
             let callback_op = Some(callback_kind);
             let params_cp = params.clone();
+            let trigger_bus_obj_id_cp = trigger_bus_obj_id;
             ctx.add_sync_task(Box::new(move || {
                 Box::pin(async move {
                     let task_handle = tokio::spawn(async move {
@@ -3056,6 +3060,7 @@ impl FlowInstServ {
                             manual_op,
                             callback_op,
                             params_cp,
+                            trigger_bus_obj_id_cp,
                             &inst_ctx,
                             &funs,
                         )
@@ -3084,6 +3089,7 @@ impl FlowInstServ {
                     Some(prev_flow_state.name.clone()),
                     Some(prev_flow_state.sys_state.clone()),
                     params,
+                    None,
                     ctx,
                     funs,
                 )
@@ -3715,6 +3721,7 @@ impl FlowInstServ {
                             Some(false),
                             Some(FlowExternalCallbackOp::Auto),
                             vec![],
+                            None,
                             &inst_ctx,
                             funs,
                         )
@@ -3889,6 +3896,7 @@ impl FlowInstServ {
                         Some(false),
                         Some(FlowExternalCallbackOp::Auto),
                         vec![],
+                        None,
                         &inst_ctx,
                         &funs,
                     )
@@ -3951,6 +3959,7 @@ impl FlowInstServ {
                         },
                         false,
                         FlowExternalCallbackOp::Auto,
+                        None,
                         modified_instance_transations.clone(),
                         ctx,
                         funs,
@@ -4134,6 +4143,7 @@ impl FlowInstServ {
                                     },
                                     false,
                                     FlowExternalCallbackOp::Auto,
+                                    None,
                                     loop_check_helper::InstancesTransition::default(),
                                     ctx,
                                     funs,
@@ -4210,6 +4220,7 @@ impl FlowInstServ {
                                     },
                                     false,
                                     FlowExternalCallbackOp::Auto,
+                                    None,
                                     loop_check_helper::InstancesTransition::default(),
                                     ctx,
                                     funs,
@@ -4396,6 +4407,7 @@ impl FlowInstServ {
                     inst_detail.current_state_name.clone(),
                     inst_detail.current_state_sys_kind.clone(),
                     params,
+                    None,
                     ctx,
                     funs,
                 )
@@ -4575,6 +4587,7 @@ impl FlowInstServ {
                                 },
                                 false,
                                 FlowExternalCallbackOp::Auto,
+                                None,
                                 loop_check_helper::InstancesTransition::default(),
                                 ctx,
                                 funs,
@@ -4609,6 +4622,7 @@ impl FlowInstServ {
                     Some(tran.from_flow_state_name.clone()),
                     inst_detail.current_state_sys_kind.clone(),
                     params,
+                    None,
                     ctx,
                     funs,
                 )
@@ -4622,6 +4636,7 @@ impl FlowInstServ {
                     },
                     true,
                     FlowExternalCallbackOp::Default,
+                    None,
                     loop_check_helper::InstancesTransition::default(),
                     ctx,
                     funs,
@@ -5248,6 +5263,7 @@ impl FlowInstServ {
                         },
                         false,
                         FlowExternalCallbackOp::Default,
+                        None,
                         loop_check_helper::InstancesTransition::default(),
                         ctx,
                         funs,
@@ -5368,6 +5384,7 @@ impl FlowInstServ {
                                 },
                                 false,
                                 FlowExternalCallbackOp::Default,
+                                None,
                                 loop_check_helper::InstancesTransition::default(),
                                 ctx,
                                 funs,
@@ -5522,6 +5539,7 @@ impl FlowInstServ {
                         },
                         false,
                         FlowExternalCallbackOp::Default,
+                        None,
                         loop_check_helper::InstancesTransition::default(),
                         ctx,
                         funs,
@@ -5537,6 +5555,7 @@ impl FlowInstServ {
                     },
                     false,
                     FlowExternalCallbackOp::Default,
+                    None,
                     loop_check_helper::InstancesTransition::default(),
                     ctx,
                     funs,

@@ -87,6 +87,7 @@ impl FlowEventServ {
                     },
                     true,
                     FlowExternalCallbackOp::ConditionalTrigger,
+                    None,
                     modified_instance_transations.clone(),
                     ctx,
                     funs,
@@ -304,6 +305,7 @@ impl FlowEventServ {
                                             changed_kind: var_change_info.changed_kind.clone(),
                                             guard_conf: None,
                                         }],
+                                        Some(flow_inst_detail.rel_business_obj_id.clone()),
                                         ctx,
                                         funs,
                                     )
@@ -340,7 +342,15 @@ impl FlowEventServ {
                         if !resp.rel_bus_objs.is_empty() {
                             let inst_ids =
                                 Self::find_inst_ids_by_rel_obj_ids(&flow_model, resp.rel_bus_objs.pop().unwrap_or_default().rel_bus_obj_ids, &change_info, funs, ctx).await?;
-                            Self::do_modify_state_by_post_action(inst_ids, &change_info, modified_instance_transations.clone(), funs, ctx).await?;
+                            Self::do_modify_state_by_post_action(
+                                inst_ids,
+                                &change_info,
+                                modified_instance_transations.clone(),
+                                &flow_inst_detail.rel_business_obj_id,
+                                funs,
+                                ctx,
+                            )
+                            .await?;
                         }
                     }
                 }
@@ -362,6 +372,7 @@ impl FlowEventServ {
                 Some(prev_flow_state.name.clone()),
                 Some(prev_flow_state.sys_state.clone()),
                 modify_self_field_params,
+                Some(flow_inst_detail.rel_business_obj_id.clone()),
                 ctx,
                 funs,
             )
@@ -561,6 +572,7 @@ impl FlowEventServ {
         rel_inst_ids: Vec<String>,
         change_info: &FlowTransitionActionByStateChangeInfo,
         modified_instance_transations: loop_check_helper::InstancesTransition,
+        trigger_bus_obj_id: &str,
         funs: &TardisFunsInst,
         ctx: &TardisContext,
     ) -> TardisResult<()> {
@@ -584,6 +596,7 @@ impl FlowEventServ {
                     },
                     true,
                     FlowExternalCallbackOp::PostAction,
+                    Some(trigger_bus_obj_id.to_string()),
                     modified_instance_transations.clone(),
                     ctx,
                     funs,
