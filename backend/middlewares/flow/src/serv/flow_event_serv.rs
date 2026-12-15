@@ -33,7 +33,11 @@ use crate::{
 };
 
 use super::{
-    flow_external_serv::FlowExternalServ, flow_inst_serv::FlowInstServ, flow_model_serv::FlowModelServ, flow_model_version_serv::FlowModelVersionServ,
+    flow_external_serv::FlowExternalServ,
+    flow_inst_serv::FlowInstServ,
+    flow_log_serv::{FlowLogServ, PostActionChildStateChangeInfo},
+    flow_model_serv::FlowModelServ,
+    flow_model_version_serv::FlowModelVersionServ,
     flow_state_serv::FlowStateServ,
 };
 use bios_basic::rbum::serv::rbum_item_serv::RbumItemCrudOperation;
@@ -261,6 +265,16 @@ impl FlowEventServ {
         for post_change in post_changes {
             if !Self::check_post_action_current_vars(&post_change, &new_inst) {
                 warn!("skip post action, current_vars not match, inst_id: {}, describe: {}", new_inst.id, post_change.describe);
+                let action_kind_text = match &post_change.kind {
+                    FlowTransitionActionChangeKind::State => "状态",
+                    FlowTransitionActionChangeKind::Var => "字段",
+                };
+                if let Err(e) = FlowLogServ::add_post_action_not_effective_log(&new_inst, action_kind_text, &post_change.describe, false, funs, ctx).await {
+                    warn!(
+                        "add post action not effective log failed, inst_id: {}, describe: {}, error: {:?}",
+                        new_inst.id, post_change.describe, e
+                    );
+                }
                 continue;
             }
             let post_change = FlowTransitionActionChangeAgg::from(post_change);
@@ -342,15 +356,7 @@ impl FlowEventServ {
                         if !resp.rel_bus_objs.is_empty() {
                             let inst_ids =
                                 Self::find_inst_ids_by_rel_obj_ids(&flow_model, resp.rel_bus_objs.pop().unwrap_or_default().rel_bus_obj_ids, &change_info, funs, ctx).await?;
-                            Self::do_modify_state_by_post_action(
-                                inst_ids,
-                                &change_info,
-                                modified_instance_transations.clone(),
-                                &flow_inst_detail.rel_business_obj_id,
-                                funs,
-                                ctx,
-                            )
-                            .await?;
+                            Self::do_modify_state_by_post_action(flow_inst_detail, inst_ids, &change_info, modified_instance_transations.clone(), funs, ctx).await?;
                         }
                     }
                 }
@@ -569,14 +575,15 @@ impl FlowEventServ {
     }
 
     async fn do_modify_state_by_post_action(
+        trigger_inst: &FlowInstDetailResp,
         rel_inst_ids: Vec<String>,
         change_info: &FlowTransitionActionByStateChangeInfo,
         modified_instance_transations: loop_check_helper::InstancesTransition,
-        trigger_bus_obj_id: &str,
         funs: &TardisFunsInst,
         ctx: &TardisContext,
     ) -> TardisResult<()> {
         let insts = FlowInstServ::find_detail(rel_inst_ids, None, None, funs, ctx).await?;
+        let mut child_state_changes = vec![];
         for rel_inst in insts {
             // find transition
             let transition_resp = FlowInstServ::do_find_next_transitions(&rel_inst, None, &None, true, funs, ctx)
@@ -587,7 +594,7 @@ impl FlowEventServ {
                 .collect_vec()
                 .pop();
             if let Some(transition) = transition_resp {
-                FlowInstServ::transfer(
+                let transfer_resp = FlowInstServ::transfer(
                     &rel_inst,
                     &FlowInstTransferReq {
                         flow_transition_id: transition.next_flow_transition_id,
@@ -596,14 +603,47 @@ impl FlowEventServ {
                     },
                     true,
                     FlowExternalCallbackOp::PostAction,
-                    Some(trigger_bus_obj_id.to_string()),
+                    Some(trigger_inst.rel_business_obj_id.clone()),
                     modified_instance_transations.clone(),
                     ctx,
                     funs,
                 )
-                .await?;
+                .await;
+                let transfer_resp = match transfer_resp {
+                    Ok(transfer_resp) => transfer_resp,
+                    Err(e) => {
+                        Self::flush_post_action_child_state_change_log(trigger_inst, std::mem::take(&mut child_state_changes), funs, ctx).await;
+                        return Err(e);
+                    }
+                };
+                if transfer_resp.prev_flow_state_id == rel_inst.current_state_id
+                    && transfer_resp.prev_flow_state_id != transfer_resp.new_flow_state_id
+                    && transfer_resp.new_flow_state_id == change_info.changed_state_id
+                {
+                    child_state_changes.push(PostActionChildStateChangeInfo {
+                        child_tag: rel_inst.tag.clone(),
+                        child_name: FlowLogServ::get_inst_display_name(&rel_inst),
+                        prev_state_name: transfer_resp.prev_flow_state_name,
+                        new_state_name: transfer_resp.new_flow_state_name,
+                    });
+                }
             }
         }
+        Self::flush_post_action_child_state_change_log(trigger_inst, child_state_changes, funs, ctx).await;
         Ok(())
+    }
+
+    async fn flush_post_action_child_state_change_log(
+        trigger_inst: &FlowInstDetailResp,
+        child_state_changes: Vec<PostActionChildStateChangeInfo>,
+        funs: &TardisFunsInst,
+        ctx: &TardisContext,
+    ) {
+        if child_state_changes.is_empty() {
+            return;
+        }
+        if let Err(e) = FlowLogServ::add_post_action_child_state_change_log(trigger_inst, child_state_changes, false, funs, ctx).await {
+            warn!("add post action child state change log failed, trigger_inst_id: {}, error: {:?}", trigger_inst.id, e);
+        }
     }
 }

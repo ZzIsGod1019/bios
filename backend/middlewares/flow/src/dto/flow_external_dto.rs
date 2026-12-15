@@ -27,9 +27,9 @@ pub struct FlowExternalReq {
     ///
     /// 关联的[枚举](FlowExternalCallbackOp)
     pub callback_op: Option<FlowExternalCallbackOp>,
-    /// Associated [enum](FlowExternalCallbackOp)
+    /// Associated [enum](FlowExternalApproveOp)
     ///
-    /// 关联的[枚举](FlowExternalCallbackOp)
+    /// 关联的[枚举](FlowExternalApproveOp)
     pub idp_approve_operation_enum: Option<FlowExternalApproveOp>,
     /// The tag corresponding to the current business
     ///

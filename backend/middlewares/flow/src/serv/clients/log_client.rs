@@ -108,6 +108,8 @@ pub enum LogParamOp {
     Delete,
     // 切换状态
     SwitchState,
+    // 后置动作未生效
+    PostActionNotEffective,
 }
 
 impl From<LogParamOp> for String {
@@ -124,6 +126,7 @@ impl From<LogParamOp> for String {
             LogParamOp::Review => "REVIEW".to_string(),
             LogParamOp::Delete => "DELETE".to_string(),
             LogParamOp::SwitchState => "SWITCH_STATE".to_string(),
+            LogParamOp::PostActionNotEffective => "POST_ACTION_NOT_EFFECTIVE".to_string(),
         }
     }
 }
@@ -379,6 +382,25 @@ impl FlowLogClient {
             ("TC", "idp_test_case"),
             ("REVIEW", "idp_feed_review"),
             ("VERSION", "idp_release_version"),
+        ]);
+        flow_tag_map.get(tag).map_or("".to_string(), |val| val.to_string())
+    }
+
+    pub fn get_rel_tag(tag: &str) -> String {
+        let flow_tag_map = HashMap::from([
+            ("MS", "idp_product"),
+            ("PROJECT_MS", "idp_product"),
+            ("ITER", "idp_product"),
+            ("REQ", "idp_product"),
+            ("PROJ_REQ", "idp_product"),
+            ("TASK", "idp_product"),
+            ("ISSUE", "idp_test"),
+            ("CTS", "idp_test"),
+            ("TP", "idp_test"),
+            ("TS", "idp_test"),
+            ("TC", "idp_test"),
+            ("REVIEW", "idp_product"),
+            ("VERSION", "idp_cicd"),
         ]);
         flow_tag_map.get(tag).map_or("".to_string(), |val| val.to_string())
     }

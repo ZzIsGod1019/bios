@@ -27,6 +27,19 @@ use super::{
 
 pub struct FlowLogServ;
 
+/// 后置动作导致的单个子项状态流转信息
+#[derive(Debug, Clone)]
+pub struct PostActionChildStateChangeInfo {
+    /// 子项业务对象Tag
+    pub child_tag: String,
+    /// 子项名称
+    pub child_name: String,
+    /// 流转前状态名称
+    pub prev_state_name: String,
+    /// 流转后状态名称
+    pub new_state_name: String,
+}
+
 impl FlowLogServ {
     pub async fn add_start_log_async_task(
         start_req: &FlowInstStartReq,
@@ -581,6 +594,140 @@ impl FlowLogServ {
         )
         .await?;
         Ok(())
+    }
+
+    /// 添加后置动作导致子项状态流转的动态日志。
+    /// 一次后置动作聚合成一条日志，子项状态流转以文本形式写入 content.detail。
+    pub async fn add_post_action_child_state_change_log(
+        trigger_inst: &FlowInstDetailResp,
+        child_state_changes: Vec<PostActionChildStateChangeInfo>,
+        is_async: bool,
+        funs: &TardisFunsInst,
+        ctx: &TardisContext,
+    ) -> TardisResult<()> {
+        if child_state_changes.is_empty() {
+            return Ok(());
+        }
+        let detail = child_state_changes
+            .iter()
+            .map(|change| {
+                let mut child_type_text = FlowLogClient::get_flow_kind_text(&change.child_tag);
+                if child_type_text.is_empty() {
+                    child_type_text = change.child_tag.clone();
+                }
+                format!(
+                    "【{}】{}  从\"{}\" 变更为 \"{}\"<br />",
+                    child_type_text, change.child_name, change.prev_state_name, change.new_state_name
+                )
+            })
+            .collect::<Vec<String>>()
+            .join("");
+        let mut subject = FlowLogClient::get_flow_kind_text(&trigger_inst.tag);
+        if subject.is_empty() {
+            subject = trigger_inst.tag.clone();
+        }
+        let log_content = LogParamContent {
+            subject: Some(subject),
+            name: Some(Self::get_inst_display_name(trigger_inst)),
+            sub_kind: Some(FlowLogClient::get_junp_kind(&trigger_inst.tag)),
+            sub_id: Some(trigger_inst.rel_business_obj_id.clone()),
+            detail: Some(detail),
+            jump: Some(false),
+            ..Default::default()
+        };
+        let log_ext = LogParamExt {
+            scene_kind: Some(vec![String::from(LogParamExtSceneKind::Dynamic)]),
+            new_log: Some(true),
+            project_id: rbum_scope_helper::get_path_item(RbumScopeLevelKind::L2.to_int(), &ctx.own_paths),
+            include_detail: Some(true),
+            delete: Some(false),
+            ..Default::default()
+        };
+        FlowLogClient::add_item(
+            LogParamTag::DynamicLog,
+            Some(trigger_inst.id.clone()),
+            log_content,
+            Some(TardisFuns::json.obj_to_json(&log_ext)?),
+            Some("dynamic_log_approval_flow".to_string()),
+            Some(LogParamOp::SwitchState.into()),
+            None,
+            rbum_scope_helper::get_path_item(RbumScopeLevelKind::L1.to_int(), &ctx.own_paths),
+            None,
+            is_async,
+            funs,
+            ctx,
+            false,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// 添加后置动作因当前实例字段条件不满足而未生效的动态日志。
+    /// 每个被跳过的后置动作单独写一条。
+    pub async fn add_post_action_not_effective_log(
+        trigger_inst: &FlowInstDetailResp,
+        action_kind_text: &str,
+        describe: &str,
+        is_async: bool,
+        funs: &TardisFunsInst,
+        ctx: &TardisContext,
+    ) -> TardisResult<()> {
+        let describe = describe.trim();
+        let detail = if describe.is_empty() {
+            format!("【{}后置动作】未生效：当前实例字段条件不满足<br />", action_kind_text)
+        } else {
+            format!("【{}后置动作】「{}」未生效：当前实例字段条件不满足<br />", action_kind_text, describe)
+        };
+        let mut subject = FlowLogClient::get_flow_kind_text(&trigger_inst.tag);
+        if subject.is_empty() {
+            subject = trigger_inst.tag.clone();
+        }
+        let log_content = LogParamContent {
+            subject: Some(subject),
+            name: Some(Self::get_inst_display_name(trigger_inst)),
+            sub_kind: Some(FlowLogClient::get_junp_kind(&trigger_inst.tag)),
+            sub_id: Some(trigger_inst.rel_business_obj_id.clone()),
+            detail: Some(detail),
+            jump: Some(false),
+            ..Default::default()
+        };
+        let log_ext = LogParamExt {
+            scene_kind: Some(vec![String::from(LogParamExtSceneKind::Dynamic)]),
+            new_log: Some(true),
+            project_id: rbum_scope_helper::get_path_item(RbumScopeLevelKind::L2.to_int(), &ctx.own_paths),
+            include_detail: Some(true),
+            delete: Some(false),
+            ..Default::default()
+        };
+        FlowLogClient::add_item(
+            LogParamTag::DynamicLog,
+            Some(trigger_inst.id.clone()),
+            log_content,
+            Some(TardisFuns::json.obj_to_json(&log_ext)?),
+            Some("dynamic_log_approval_flow".to_string()),
+            Some(LogParamOp::PostActionNotEffective.into()),
+            None,
+            rbum_scope_helper::get_path_item(RbumScopeLevelKind::L1.to_int(), &ctx.own_paths),
+            None,
+            is_async,
+            funs,
+            ctx,
+            false,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// 获取流程实例展示名称：优先取 current_vars 中的 name，缺省回退实例编号。
+    pub fn get_inst_display_name(flow_inst_detail: &FlowInstDetailResp) -> String {
+        flow_inst_detail
+            .current_vars
+            .as_ref()
+            .and_then(|vars| vars.get("name"))
+            .and_then(|name| name.as_str())
+            .map(|name| name.to_string())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| flow_inst_detail.code.clone())
     }
 
     pub async fn add_switch_state_log_async_task(
