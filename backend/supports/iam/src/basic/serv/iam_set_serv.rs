@@ -2139,6 +2139,7 @@ impl IamSetServ {
         let result = RbumSetItemServ::delete_rbum(set_item_id, funs, ctx).await;
 
         if result.is_ok() && item.rel_rbum_item_kind_id == funs.iam_basic_kind_account_id() {
+            Self::cleanup_apps_set_account_roles(&item, funs, ctx).await?;
             if let Some(cate_id) = item.rel_rbum_set_cate_id.clone() {
                 IamStatsClient::async_org_fact_record_load(cate_id, funs, ctx).await?;
             }
@@ -2157,6 +2158,153 @@ impl IamSetServ {
         }
 
         result
+    }
+
+    /// 账号从 Apps set 中完全移除后，清理该账号在该 set 上配置的产品角色关联（`IamAccountAppsSetRole`）。
+    ///
+    /// `IamAccountAppsSetRole` 以 set id 作为 `ext`，和 set item 的挂载是两份独立数据。
+    /// 账号仍挂载在同一 set 的其他产品组（cate）下时保留关联；已无任何挂载时同步删除，
+    /// 避免账号被重新加入时沿用旧角色。
+    async fn cleanup_apps_set_account_roles(item: &RbumSetItemDetailResp, funs: &TardisFunsInst, ctx: &TardisContext) -> TardisResult<()> {
+        let sys_ctx = IamCertServ::use_sys_ctx_unsafe(ctx.clone())?;
+        let set = match RbumSetServ::get_rbum(
+            &item.rel_rbum_set_id,
+            &RbumSetFilterReq {
+                basic: RbumBasicFilterReq {
+                    own_paths: Some("".to_string()),
+                    with_sub_own_paths: true,
+                    ignore_scope: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            funs,
+            &sys_ctx,
+        )
+        .await
+        {
+            Ok(set) => set,
+            Err(err) => {
+                warn!(
+                    "skip apps set account role cleanup, set_id={}, set_item_id={}, err={}",
+                    item.rel_rbum_set_id, item.id, err
+                );
+                return Ok(());
+            }
+        };
+        if set.kind != IamSetKind::Apps.to_string() {
+            return Ok(());
+        }
+        // 不再过滤账号自身的 `disabled`，只要还有挂载记录就认为仍属于该 set
+        let remaining = RbumSetItemServ::find_detail_rbums(
+            &RbumSetItemFilterReq {
+                basic: RbumBasicFilterReq {
+                    own_paths: Some("".to_string()),
+                    with_sub_own_paths: true,
+                    ..Default::default()
+                },
+                rel_rbum_set_id: Some(item.rel_rbum_set_id.clone()),
+                rel_rbum_item_ids: Some(vec![item.rel_rbum_item_id.clone()]),
+                ..Default::default()
+            },
+            None,
+            None,
+            funs,
+            &sys_ctx,
+        )
+        .await?;
+        if !remaining.is_empty() {
+            return Ok(());
+        }
+        Self::delete_apps_set_account_role_rels(&item.rel_rbum_item_id, &item.rel_rbum_set_id, funs, &sys_ctx).await
+    }
+
+    /// 删除账号在指定 Apps set 上的 `IamAccountAppsSetRole` 关联。
+    pub async fn delete_apps_set_account_role_rels(account_id: &str, set_id: &str, funs: &TardisFunsInst, ctx: &TardisContext) -> TardisResult<()> {
+        let rels = RbumRelServ::find_rbums(
+            &RbumRelFilterReq {
+                basic: RbumBasicFilterReq {
+                    own_paths: Some("".to_string()),
+                    with_sub_own_paths: true,
+                    ..Default::default()
+                },
+                tag: Some(IamRelKind::IamAccountAppsSetRole.to_string()),
+                from_rbum_kind: Some(RbumRelFromKind::Item),
+                from_rbum_id: Some(account_id.to_string()),
+                ext_eq: Some(set_id.to_string()),
+                disabled: Some(false),
+                ..Default::default()
+            },
+            None,
+            None,
+            funs,
+            ctx,
+        )
+        .await?;
+        for rel in &rels {
+            RbumRelServ::delete_rbum(&rel.id, funs, ctx).await?;
+        }
+        Ok(())
+    }
+
+    /// 根据应用集项清除账号在该 Apps set 上配置的产品角色（`IamAccountAppsSetRole`）。
+    ///
+    /// 应用集项即「节点 + 挂载资源」的绑定记录（`GET /cs/apps/item` 返回的 `id`），
+    /// 从中取出账号与 set：关联关系以 set id 作为 `ext`，同一账号在同一 set 上至多一条。
+    /// 这里只删除产品角色关联，不删除应用集项本身；账号已不在该节点下时也可用于清理历史数据。
+    pub async fn delete_apps_set_account_role_by_set_item(set_item_id: &str, funs: &TardisFunsInst, ctx: &TardisContext) -> TardisResult<()> {
+        let sys_ctx = IamCertServ::use_sys_ctx_unsafe(ctx.clone())?;
+        let item = RbumSetItemServ::get_rbum(
+            set_item_id,
+            &RbumSetItemFilterReq {
+                basic: RbumBasicFilterReq {
+                    own_paths: Some("".to_string()),
+                    with_sub_own_paths: true,
+                    ignore_scope: true,
+                    ..Default::default()
+                },
+                rel_rbum_item_disabled: Some(false),
+                rel_rbum_item_can_not_exist: Some(true),
+                ..Default::default()
+            },
+            funs,
+            &sys_ctx,
+        )
+        .await?;
+        if item.rel_rbum_item_kind_id != funs.iam_basic_kind_account_id() {
+            return Err(funs.err().bad_request(
+                "iam_apps_set_account_role",
+                "delete",
+                "set item is not an account",
+                "400-iam-apps-set-item-not-account",
+            ));
+        }
+        let set = RbumSetServ::get_rbum(
+            &item.rel_rbum_set_id,
+            &RbumSetFilterReq {
+                basic: RbumBasicFilterReq {
+                    own_paths: Some("".to_string()),
+                    with_sub_own_paths: true,
+                    ignore_scope: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            funs,
+            &sys_ctx,
+        )
+        .await?;
+        if set.kind != IamSetKind::Apps.to_string() {
+            return Err(funs.err().bad_request(
+                "iam_apps_set_account_role",
+                "delete",
+                "set is not an apps set",
+                "400-iam-apps-set-kind-illegal",
+            ));
+        }
+        Self::delete_apps_set_account_role_rels(&item.rel_rbum_item_id, &item.rel_rbum_set_id, funs, &sys_ctx).await?;
+        Self::refresh_apps_set_account_context(&item.rel_rbum_item_id, &set.own_paths, funs, ctx).await;
+        Ok(())
     }
 
     pub async fn find_set_cate_name(filter_req: &RbumSetCateFilterReq, funs: &TardisFunsInst, ctx: &TardisContext) -> TardisResult<Vec<String>> {

@@ -21,7 +21,7 @@ use crate::dto::flow_external_dto::FlowExternalCallbackOp;
 use crate::dto::flow_inst_dto::{
     FlowInstAbortReq, FlowInstArtifactsModifyApiReq, FlowInstArtifactsModifyReq, FlowInstBatchBindReq, FlowInstBatchBindResp, FlowInstBindReq, FlowInstDetailResp, FlowInstFilterReq, FlowInstFindNextTransitionsReq,
     FlowInstFindStateAndTransitionsReq, FlowInstFindStateAndTransitionsResp, FlowInstModifyAssignedReq, FlowInstModifyCurrentVarsReq, FlowInstOperateReq, FlowInstStartReq,
-    FlowInstStatcountReq, FlowInstSummaryResp, FlowInstTransferReq, FlowInstTransferResp, FlowInstTransitionInfo, FlowOperationContext, ModifyObjSearchExtReq,
+    FlowInstStatcountReq, FlowInstSummaryResp, FlowInstTransferReq, FlowInstTransferResp, FlowInstTransitionInfo, FlowInstUnsafeModifyStateReq, FlowOperationContext, ModifyObjSearchExtReq,
 };
 use crate::dto::flow_model_version_dto::FlowModelVersionFilterReq;
 use crate::dto::flow_state_dto::FlowSysStateKind;
@@ -669,6 +669,38 @@ impl FlowCiInstApi {
         let funs = flow_constants::get_tardis_inst();
         check_without_owner_and_unsafe_fill_ctx(request, &funs, &mut ctx.0)?;
         FlowInstServ::sync_state_color(&req.0, &funs, &ctx.0).await?;
+        task_handler_helper::execute_async_task(&ctx.0).await?;
+        ctx.0.execute_task().await?;
+        TardisResp::ok(Void {})
+    }
+
+    /// Unsafe Modify Instance State
+    ///
+    /// 强制修改实例状态：按过滤器批量命中实例后，直接将当前状态置为指定状态，不再校验流转规则，并同步状态排序与变更通知
+    #[oai(path = "/unsafe_modify_state", method = "post")]
+    async fn unsafe_modify_state(&self, modify_req: Json<FlowInstUnsafeModifyStateReq>, mut ctx: TardisContextExtractor, request: &Request) -> TardisApiResult<Void> {
+        let mut funs = flow_constants::get_tardis_inst();
+        check_without_owner_and_unsafe_fill_ctx(request, &funs, &mut ctx.0)?;
+        if modify_req.0.state_id.is_empty() {
+            return Err(funs.err().bad_request("flow_inst", "unsafe_modify_state", "state_id is required", "400-flow-inst-state-id-required").into());
+        }
+        let filter = &modify_req.0.filter;
+        let has_condition = filter.ids.as_ref().is_some_and(|ids| !ids.is_empty())
+            || filter.rel_business_obj_ids.as_ref().is_some_and(|ids| !ids.is_empty())
+            || filter.rel_inst_ids.as_ref().is_some_and(|ids| !ids.is_empty())
+            || filter.tags.as_ref().is_some_and(|tags| !tags.is_empty())
+            || filter.flow_model_id.is_some()
+            || filter.flow_version_id.is_some()
+            || filter.current_state_id.is_some();
+        if !has_condition {
+            return Err(funs
+                .err()
+                .bad_request("flow_inst", "unsafe_modify_state", "filter requires at least one condition", "400-flow-inst-filter-required")
+                .into());
+        }
+        funs.begin().await?;
+        FlowInstServ::unsafe_modify_state(&modify_req.0.filter, &modify_req.0.state_id, &funs, &ctx.0).await?;
+        FlowInstServ::commit_then_flush_temp_product(funs, &ctx.0).await?;
         task_handler_helper::execute_async_task(&ctx.0).await?;
         ctx.0.execute_task().await?;
         TardisResp::ok(Void {})

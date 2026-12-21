@@ -837,3 +837,12 @@ pub struct FlowInstStatcountReq {
     pub app_ids: Vec<String>,
     pub filter: FlowInstFilterReq,
 }
+
+/// 强制修改实例状态请求（跳过流转校验，直接将命中的实例改为指定状态）
+#[derive(Serialize, Deserialize, Debug, poem_openapi::Object, Clone)]
+pub struct FlowInstUnsafeModifyStateReq {
+    /// 实例过滤器，必须包含至少一个限定条件，避免误改全量实例
+    pub filter: FlowInstFilterReq,
+    /// 目标状态ID
+    pub state_id: String,
+}

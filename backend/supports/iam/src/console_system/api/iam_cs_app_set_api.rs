@@ -99,6 +99,25 @@ impl IamCsAppSetApi {
         TardisResp::ok(result)
     }
 
+    /// Delete Apps Set Account Role By App Set Item Id
+    /// 根据应用集项ID清除该账号在当前产品组上的产品角色配置（`IamAccountAppsSetRole`）
+    ///
+    /// * ``id``：应用集项 id，即「产品组节点 + 挂载资源」的绑定记录 id（``GET /cs/apps/item`` 返回的 ``id``）
+    ///
+    /// 只删除产品角色关联，不删除应用集项本身。关联关系按 apps set 存储，
+    /// 因此清理的是该账号在当前产品组所属 set 上的配置，不影响其在其它租户或平台层的产品角色。
+    /// 应用集项挂载的资源不是账号时返回 ``400``。
+    #[oai(path = "/item/:id/role", method = "delete")]
+    async fn delete_item_account_role(&self, id: Path<String>, ctx: TardisContextExtractor, request: &Request) -> TardisApiResult<Void> {
+        let mut funs = iam_constants::get_tardis_inst();
+        try_set_real_ip_from_req_to_ctx(request, &ctx.0).await?;
+        funs.begin().await?;
+        IamSetServ::delete_apps_set_account_role_by_set_item(&id.0, &funs, &ctx.0).await?;
+        funs.commit().await?;
+        ctx.0.execute_task().await?;
+        TardisResp::ok(Void {})
+    }
+
     /// Delete App Set Item (App Or Account) By App Set Item Id
     /// 根据应用集项ID删除应用集项（应用或账号）
     #[oai(path = "/item/:id", method = "delete")]

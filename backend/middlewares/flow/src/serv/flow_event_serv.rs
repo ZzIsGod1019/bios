@@ -20,7 +20,7 @@ use crate::{
     dto::{
         flow_cond_dto::BasicQueryCondInfo,
         flow_external_dto::{FlowExternalCallbackOp, FlowExternalParams},
-        flow_inst_dto::{FlowInstDetailResp, FlowInstTransferReq},
+        flow_inst_dto::{FlowInstDetailResp, FlowInstFilterReq, FlowInstTransferReq},
         flow_model_dto::{FlowModelDetailResp, FlowModelFilterReq},
         flow_model_version_dto::FlowModelVersionFilterReq,
         flow_state_dto::FlowStateFilterReq,
@@ -626,6 +626,23 @@ impl FlowEventServ {
                         prev_state_name: transfer_resp.prev_flow_state_name,
                         new_state_name: transfer_resp.new_flow_state_name,
                     });
+                }
+            } else {
+                // 没有找到可用的流转时，直接更新实例状态
+                if let Err(e) = FlowInstServ::unsafe_modify_state(
+                    &FlowInstFilterReq {
+                        ids: Some(vec![rel_inst.id.clone()]),
+                        with_sub: Some(true),
+                        ..Default::default()
+                    },
+                    &change_info.changed_state_id,
+                    funs,
+                    ctx,
+                )
+                .await
+                {
+                    Self::flush_post_action_child_state_change_log(trigger_inst, std::mem::take(&mut child_state_changes), funs, ctx).await;
+                    return Err(e);
                 }
             }
         }
