@@ -3,6 +3,18 @@ use std::collections::HashSet;
 use crate::iam_enumeration::{IamCertExtKind, OAuth2ResponseType, Oauth2GrantType, Oauth2TokenType, WayToAdd, WayToDelete};
 use bios_basic::rbum::rbum_enumeration::RbumCertStatusKind;
 use serde::{Deserialize, Serialize};
+
+#[derive(poem_openapi::Object, Serialize, Deserialize)]
+pub struct IamLoginRefreshReq {
+    #[oai(validator(min_length = "64", max_length = "64"))]
+    pub refresh_token: String,
+}
+
+#[derive(poem_openapi::Object, Serialize, Deserialize)]
+pub struct IamLoginRefreshResp {
+    pub token: String,
+    pub refresh_token: String,
+}
 use tardis::basic::field::TrimString;
 use tardis::chrono::{DateTime, Utc};
 use tardis::web::poem_openapi;
@@ -340,6 +352,8 @@ pub struct IamOauth2UserInfoResp {
     pub tenant_id: String,
     /// 账号名称
     pub name: String,
+    /// 登录用户名（Provider 侧用户密码凭证的 ak，若有）
+    pub user_name: Option<String>,
     /// 邮箱（若有）
     pub mail: Option<String>,
     /// 手机号（若有）

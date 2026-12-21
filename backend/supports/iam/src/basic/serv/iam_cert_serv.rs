@@ -1193,10 +1193,11 @@ impl IamCertServ {
         add_ip(ip, &context).await?;
         let rbum_cert_conf_id = Self::get_cert_conf_id_by_kind(token_kind.to_string().as_str(), Some(tenant_id.clone()), funs).await?;
 
-        let account_info = Self::package_tardis_account_context_and_resp(account_id, &tenant_id, token, access_token, funs, &context).await?;
+        let mut account_info = Self::package_tardis_account_context_and_resp(account_id, &tenant_id, token, access_token, funs, &context).await?;
 
-        IamCertTokenServ::add_cert(&account_info.token, &token_kind, account_id, &rbum_cert_conf_id, funs, &context).await?;
+        IamCertTokenServ::add_cert(&account_info.token, &token_kind, account_id, &rbum_cert_conf_id, &tenant_id, funs, &context).await?;
         context.execute_task().await?;
+        account_info.refresh_token = super::iam_login_refresh_serv::issue(&account_info.token, account_id, &tenant_id, &token_kind, funs).await?;
         Ok(account_info)
     }
 
@@ -1329,6 +1330,7 @@ impl IamCertServ {
             account_id: account_id.to_string(),
             account_name: account_agg.name.to_string(),
             token,
+            refresh_token: None,
             access_token,
             roles: account_agg.roles,
             groups: account_agg.groups,
@@ -1355,8 +1357,11 @@ impl IamCertServ {
             ctx,
         )
         .await?;
-        let mut old_app_ids = vec![];
-        let mut apps = vec![];
+        // 以账号直接关联的应用为基线，再合并 Project 应用与集合授权应用。
+        // 基线不能为空：add_contexts 会清理不在列表中的 app 字段，
+        // 若这里漏掉直接关联的应用，平台分片里刚写好的 `app::{app_id}` 会被误删。
+        let mut apps = account_agg.apps.clone();
+        let mut old_app_ids: Vec<String> = apps.iter().map(|app| app.app_id.clone()).collect();
         let mut app_role_read = HashMap::new();
         app_role_read.insert(IamBasicConfigApi::iam_basic_role_app_read_id(funs), iam_constants::RBUM_ITEM_NAME_APP_READ_ROLE.to_string());
         let proj_app = IamAppServ::find_items(
@@ -1389,14 +1394,14 @@ impl IamCertServ {
                 });
             }
         }
-        let mut existing_app_ids: HashSet<String> = account_agg.apps.iter().map(|app| app.app_id.clone()).collect();
-        existing_app_ids.extend(old_app_ids);
+        let existing_app_ids: HashSet<String> = old_app_ids.iter().cloned().collect();
         let extra_apps = IamAccountServ::get_account_apps_from_all_sets(account_id, &existing_app_ids, funs, ctx).await?;
         apps.extend(extra_apps);
         let account_info = IamAccountInfoResp {
             account_id: account_id.to_string(),
             account_name: account_agg.name.to_string(),
             token,
+            refresh_token: None,
             access_token,
             roles: account_agg.roles,
             groups: account_agg.groups,
