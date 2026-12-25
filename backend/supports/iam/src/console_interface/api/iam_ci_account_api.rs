@@ -471,6 +471,9 @@ impl IamCiAccountApi {
             let set_account_roles = IamSetServ::load_apps_set_account_roles(&id.0, &funs, &ctx).await?.resolve(&set_id, &funs.iam_basic_role_app_read_id());
             for (app_id, app_name) in app_items {
                 if old_app_ids.contains(&app_id) {
+                    if let Some(existing_app) = apps.iter_mut().find(|app| app.app_id == app_id) {
+                        existing_app.roles.extend(set_account_roles.clone());
+                    }
                     continue;
                 }
                 apps.push(IamAccountAppInfoResp {
@@ -486,8 +489,8 @@ impl IamCiAccountApi {
         } else {
             if is_all_app.0.unwrap_or(false) {
                 let existing_app_ids: HashSet<String> = old_app_ids.into_iter().collect();
-                let extra_apps = IamAccountServ::get_account_apps_from_all_sets(&id.0, &existing_app_ids, &funs, &ctx).await?;
-                apps.extend(extra_apps);
+                let apps_from_sets = IamAccountServ::get_account_apps_from_all_sets(&id.0, &existing_app_ids, &funs, &ctx).await?;
+                apps_from_sets.merge_into(&mut apps);
             }
         }
         result.apps = apps;

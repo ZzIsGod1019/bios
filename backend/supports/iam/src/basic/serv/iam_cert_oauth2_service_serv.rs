@@ -814,7 +814,7 @@ impl IamCertOAuth2ServiceServ {
         .await?;
 
         let mut visible_app_ids = direct_apps.iter().map(|app| app.id.clone()).collect::<HashSet<_>>();
-        let extra_apps = IamAccountServ::get_account_apps_from_all_sets(&query_ctx.owner, &visible_app_ids, funs, &query_ctx).await?;
+        let extra_apps = IamAccountServ::get_account_apps_from_all_sets(&query_ctx.owner, &visible_app_ids, funs, &query_ctx).await?.extra_apps;
         let extra_app_ids = extra_apps.into_iter().map(|app| app.app_id).filter(|app_id| visible_app_ids.insert(app_id.clone())).collect::<Vec<_>>();
 
         if extra_app_ids.is_empty() {

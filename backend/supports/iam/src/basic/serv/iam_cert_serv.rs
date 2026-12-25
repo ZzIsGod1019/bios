@@ -1395,8 +1395,8 @@ impl IamCertServ {
             }
         }
         let existing_app_ids: HashSet<String> = old_app_ids.iter().cloned().collect();
-        let extra_apps = IamAccountServ::get_account_apps_from_all_sets(account_id, &existing_app_ids, funs, ctx).await?;
-        apps.extend(extra_apps);
+        let apps_from_sets = IamAccountServ::get_account_apps_from_all_sets(account_id, &existing_app_ids, funs, ctx).await?;
+        apps_from_sets.merge_into(&mut apps);
         let account_info = IamAccountInfoResp {
             account_id: account_id.to_string(),
             account_name: account_agg.name.to_string(),

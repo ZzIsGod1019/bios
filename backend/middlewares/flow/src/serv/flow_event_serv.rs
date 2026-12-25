@@ -11,7 +11,7 @@ use tardis::{
         self,
         sea_query::{Expr, Query},
     },
-    log::warn,
+    log::{debug, warn},
     TardisFunsInst,
 };
 
@@ -43,6 +43,21 @@ use super::{
 use bios_basic::rbum::serv::rbum_item_serv::RbumItemCrudOperation;
 
 use itertools::Itertools;
+
+/// 后置动作解析后的作用目标。
+struct PostActionTarget {
+    /// 关联对象 tag。为 None 时表示作用于当前实例自身。
+    rel_tag: Option<String>,
+    /// 关联数据项的业务对象 ID。
+    rel_bus_obj_ids: Vec<String>,
+}
+
+impl PostActionTarget {
+    /// 指向关联对象、但实例没有关联数据项（未配置关联关系）。
+    fn rel_obj_missing(&self) -> bool {
+        self.rel_tag.is_some() && self.rel_bus_obj_ids.is_empty()
+    }
+}
 
 pub struct FlowEventServ;
 
@@ -263,6 +278,16 @@ impl FlowEventServ {
         let mut modify_self_field_params = vec![];
 
         for post_change in post_changes {
+            // 先解析后置动作的作用目标：未配置关联关系的实例不存在关联数据项，
+            // 动作本身无从生效，不应记为「当前实例字段条件不满足」。
+            let target = Self::resolve_post_action_target(&flow_model, &new_inst, &post_change, funs, ctx).await?;
+            if target.rel_obj_missing() {
+                debug!(
+                    "skip post action, rel obj not found, inst_id: {}, describe: {}, rel_tag: {:?}",
+                    new_inst.id, post_change.describe, target.rel_tag
+                );
+                continue;
+            }
             if !Self::check_post_action_current_vars(&post_change, &new_inst) {
                 warn!("skip post action, current_vars not match, inst_id: {}, describe: {}", new_inst.id, post_change.describe);
                 let action_kind_text = match &post_change.kind {
@@ -281,52 +306,40 @@ impl FlowEventServ {
             match post_change.kind {
                 FlowTransitionActionChangeKind::Var => {
                     if let Some(change_info) = post_change.var_change_info {
-                        let rel_tag = change_info.obj_tag.clone().unwrap_or_default();
-                        if !rel_tag.is_empty() {
-                            let mut resp = FlowExternalServ::do_fetch_rel_obj(
-                                &flow_model.tag,
-                                &flow_inst_detail.id,
-                                &flow_inst_detail.rel_business_obj_id,
-                                vec![(rel_tag.clone(), change_info.obj_tag_rel_kind.clone())],
-                                ctx,
-                                funs,
-                            )
-                            .await?;
-                            if !resp.rel_bus_objs.is_empty() {
-                                for rel_bus_obj_id in resp.rel_bus_objs.pop().unwrap_or_default().rel_bus_obj_ids {
-                                    let inst_id = FlowInstServ::get_inst_ids_by_rel_business_obj_id(vec![rel_bus_obj_id.clone()], true, funs, ctx).await?.pop().unwrap_or_default();
-                                    let child_inst_detail = FlowInstServ::get(&inst_id, funs, ctx).await?;
-                                    let var_change_info = Self::prepare_var_change_info(&child_inst_detail, &change_info, funs, ctx).await?;
-                                    FlowExternalServ::do_modify_field(
-                                        &rel_tag,
-                                        Some(next_flow_transition.clone()),
-                                        &rel_bus_obj_id,
-                                        &inst_id,
-                                        Some(FlowExternalCallbackOp::PostAction),
-                                        Some(false),
-                                        None,
-                                        child_inst_detail.current_state_name.clone(),
-                                        child_inst_detail.current_state_color.clone(),
-                                        child_inst_detail.current_state_sys_kind.clone(),
-                                        child_inst_detail.current_state_name.clone(),
-                                        child_inst_detail.current_state_sys_kind.clone(),
-                                        vec![FlowExternalParams {
-                                            rel_kind: None,
-                                            rel_tag: None,
-                                            var_id: None,
-                                            var_name: Some(var_change_info.var_name.clone()),
-                                            value: var_change_info.changed_val.clone(),
-                                            changed_kind: var_change_info.changed_kind.clone(),
-                                            guard_conf: None,
-                                        }],
-                                        Some(flow_inst_detail.rel_business_obj_id.clone()),
-                                        ctx,
-                                        funs,
-                                    )
-                                    .await?;
-                                    let rel_flow_inst = FlowInstServ::get(&inst_id, funs, ctx).await?;
-                                    FlowEventServ::do_front_change(&rel_flow_inst, modified_instance_transations.clone(), ctx, funs).await?;
-                                }
+                        if let Some(rel_tag) = target.rel_tag.clone() {
+                            for rel_bus_obj_id in target.rel_bus_obj_ids.clone() {
+                                let inst_id = FlowInstServ::get_inst_ids_by_rel_business_obj_id(vec![rel_bus_obj_id.clone()], true, funs, ctx).await?.pop().unwrap_or_default();
+                                let child_inst_detail = FlowInstServ::get(&inst_id, funs, ctx).await?;
+                                let var_change_info = Self::prepare_var_change_info(&child_inst_detail, &change_info, funs, ctx).await?;
+                                FlowExternalServ::do_modify_field(
+                                    &rel_tag,
+                                    Some(next_flow_transition.clone()),
+                                    &rel_bus_obj_id,
+                                    &inst_id,
+                                    Some(FlowExternalCallbackOp::PostAction),
+                                    Some(false),
+                                    None,
+                                    child_inst_detail.current_state_name.clone(),
+                                    child_inst_detail.current_state_color.clone(),
+                                    child_inst_detail.current_state_sys_kind.clone(),
+                                    child_inst_detail.current_state_name.clone(),
+                                    child_inst_detail.current_state_sys_kind.clone(),
+                                    vec![FlowExternalParams {
+                                        rel_kind: None,
+                                        rel_tag: None,
+                                        var_id: None,
+                                        var_name: Some(var_change_info.var_name.clone()),
+                                        value: var_change_info.changed_val.clone(),
+                                        changed_kind: var_change_info.changed_kind.clone(),
+                                        guard_conf: None,
+                                    }],
+                                    Some(flow_inst_detail.rel_business_obj_id.clone()),
+                                    ctx,
+                                    funs,
+                                )
+                                .await?;
+                                let rel_flow_inst = FlowInstServ::get(&inst_id, funs, ctx).await?;
+                                FlowEventServ::do_front_change(&rel_flow_inst, modified_instance_transations.clone(), ctx, funs).await?;
                             }
                         } else {
                             let var_change_info = Self::prepare_var_change_info(flow_inst_detail, &change_info, funs, ctx).await?;
@@ -344,20 +357,8 @@ impl FlowEventServ {
                 }
                 FlowTransitionActionChangeKind::State => {
                     if let Some(change_info) = post_change.state_change_info {
-                        let mut resp = FlowExternalServ::do_fetch_rel_obj(
-                            &flow_model.tag,
-                            &flow_inst_detail.id,
-                            &flow_inst_detail.rel_business_obj_id,
-                            vec![(change_info.obj_tag.clone(), change_info.obj_tag_rel_kind.clone())],
-                            ctx,
-                            funs,
-                        )
-                        .await?;
-                        if !resp.rel_bus_objs.is_empty() {
-                            let inst_ids =
-                                Self::find_inst_ids_by_rel_obj_ids(&flow_model, resp.rel_bus_objs.pop().unwrap_or_default().rel_bus_obj_ids, &change_info, funs, ctx).await?;
-                            Self::do_modify_state_by_post_action(flow_inst_detail, inst_ids, &change_info, modified_instance_transations.clone(), funs, ctx).await?;
-                        }
+                        let inst_ids = Self::find_inst_ids_by_rel_obj_ids(&flow_model, target.rel_bus_obj_ids, &change_info, funs, ctx).await?;
+                        Self::do_modify_state_by_post_action(flow_inst_detail, inst_ids, &change_info, modified_instance_transations.clone(), funs, ctx).await?;
                     }
                 }
             }
@@ -387,6 +388,42 @@ impl FlowEventServ {
         }
 
         Ok(())
+    }
+
+    /// 解析后置动作的作用目标，用于在执行前判断关联数据项是否存在。
+    /// 作用于当前实例自身的动作直接返回空目标；指向关联对象的动作会查询关联数据项，
+    /// 未配置关联关系时依赖返回的 rel_bus_obj_ids 为空来判断。
+    async fn resolve_post_action_target(
+        flow_model: &FlowModelDetailResp,
+        flow_inst_detail: &FlowInstDetailResp,
+        post_change: &FlowTransitionPostActionInfo,
+        funs: &TardisFunsInst,
+        ctx: &TardisContext,
+    ) -> TardisResult<PostActionTarget> {
+        let rel_tag = match post_change.kind {
+            // 状态变更保持原有行为：obj_tag 为空串时也按关联对象查询处理
+            FlowTransitionActionChangeKind::State => Some(post_change.obj_tag.clone().unwrap_or_default()),
+            FlowTransitionActionChangeKind::Var => post_change.obj_tag.clone().filter(|tag| !tag.is_empty()),
+        };
+        let Some(rel_tag) = rel_tag else {
+            return Ok(PostActionTarget {
+                rel_tag: None,
+                rel_bus_obj_ids: vec![],
+            });
+        };
+        let mut resp = FlowExternalServ::do_fetch_rel_obj(
+            &flow_model.tag,
+            &flow_inst_detail.id,
+            &flow_inst_detail.rel_business_obj_id,
+            vec![(rel_tag.clone(), post_change.obj_tag_rel_kind.clone())],
+            ctx,
+            funs,
+        )
+        .await?;
+        Ok(PostActionTarget {
+            rel_tag: Some(rel_tag),
+            rel_bus_obj_ids: resp.rel_bus_objs.pop().map(|rel_bus_obj| rel_bus_obj.rel_bus_obj_ids).unwrap_or_default(),
+        })
     }
 
     /// 判断后置动作是否命中当前实例的 current_vars。
@@ -583,8 +620,22 @@ impl FlowEventServ {
         ctx: &TardisContext,
     ) -> TardisResult<()> {
         let insts = FlowInstServ::find_detail(rel_inst_ids, None, None, funs, ctx).await?;
+        let unfinished_approve_pairs = FlowInstServ::find_rel_business_obj_tag_pairs_with_unfinished_non_main_inst(
+            insts.iter().map(|inst| inst.rel_business_obj_id.clone()).unique().collect(),
+            insts.iter().map(|inst| inst.tag.clone()).unique().collect(),
+            funs,
+            ctx,
+        )
+        .await?;
         let mut child_state_changes = vec![];
         for rel_inst in insts {
+            if unfinished_approve_pairs.contains(&(rel_inst.rel_business_obj_id.clone(), rel_inst.tag.clone())) {
+                debug!(
+                    "skip post action state change, unfinished approve flow exists, inst_id: {}, tag: {}, rel_business_obj_id: {}",
+                    rel_inst.id, rel_inst.tag, rel_inst.rel_business_obj_id
+                );
+                continue;
+            }
             // find transition
             let transition_resp = FlowInstServ::do_find_next_transitions(&rel_inst, None, &None, true, funs, ctx)
                 .await?

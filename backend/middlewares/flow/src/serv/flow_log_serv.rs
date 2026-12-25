@@ -636,7 +636,7 @@ impl FlowLogServ {
             ..Default::default()
         };
         let log_ext = LogParamExt {
-            scene_kind: Some(vec![String::from(LogParamExtSceneKind::Dynamic)]),
+            scene_kind: Some(vec![String::from(LogParamExtSceneKind::Detail)]),
             new_log: Some(true),
             project_id: rbum_scope_helper::get_path_item(RbumScopeLevelKind::L2.to_int(), &ctx.own_paths),
             include_detail: Some(true),
@@ -645,11 +645,11 @@ impl FlowLogServ {
         };
         FlowLogClient::add_item(
             LogParamTag::DynamicLog,
-            Some(trigger_inst.id.clone()),
+            Some(trigger_inst.rel_business_obj_id.clone()),
             log_content,
             Some(TardisFuns::json.obj_to_json(&log_ext)?),
             Some("dynamic_log_approval_flow".to_string()),
-            Some(LogParamOp::SwitchState.into()),
+            Some(LogParamOp::PostActionChildStateChange.into()),
             None,
             rbum_scope_helper::get_path_item(RbumScopeLevelKind::L1.to_int(), &ctx.own_paths),
             None,
@@ -664,6 +664,8 @@ impl FlowLogServ {
 
     /// 添加后置动作因当前实例字段条件不满足而未生效的动态日志。
     /// 每个被跳过的后置动作单独写一条。
+    /// 注意：仅在后置动作的作用对象存在（关联数据项存在）且字段条件不满足时调用；
+    /// 未配置关联关系导致动作无从生效的情况不应写此日志。
     pub async fn add_post_action_not_effective_log(
         trigger_inst: &FlowInstDetailResp,
         action_kind_text: &str,
@@ -692,7 +694,7 @@ impl FlowLogServ {
             ..Default::default()
         };
         let log_ext = LogParamExt {
-            scene_kind: Some(vec![String::from(LogParamExtSceneKind::Dynamic)]),
+            scene_kind: Some(vec![String::from(LogParamExtSceneKind::Detail)]),
             new_log: Some(true),
             project_id: rbum_scope_helper::get_path_item(RbumScopeLevelKind::L2.to_int(), &ctx.own_paths),
             include_detail: Some(true),
@@ -701,7 +703,7 @@ impl FlowLogServ {
         };
         FlowLogClient::add_item(
             LogParamTag::DynamicLog,
-            Some(trigger_inst.id.clone()),
+            Some(trigger_inst.rel_business_obj_id.clone()),
             log_content,
             Some(TardisFuns::json.obj_to_json(&log_ext)?),
             Some("dynamic_log_approval_flow".to_string()),

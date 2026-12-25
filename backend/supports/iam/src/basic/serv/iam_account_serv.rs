@@ -301,6 +301,27 @@ impl RbumItemCrudOperation<iam_account::ActiveModel, IamAccountAddReq, IamAccoun
     }
 }
 
+/// 产品组（Apps Set）授权推导出的应用及角色。
+pub struct IamAccountAppsFromSetsResp {
+    /// 不在 `existing_app_ids` 中、由产品组授权补充出来的应用。
+    pub extra_apps: Vec<IamAccountAppInfoResp>,
+    /// 已在 `existing_app_ids` 中、但同时命中产品组授权的应用角色（角色 id -> 角色名称/编码）。
+    pub existing_app_roles: HashMap<String, HashMap<String, String>>,
+}
+
+impl IamAccountAppsFromSetsResp {
+    /// 将产品组授权合并进已有应用列表：新应用直接追加；已存在的应用保留原字段，仅做角色并集。
+    pub fn merge_into(self, apps: &mut Vec<IamAccountAppInfoResp>) {
+        let Self { extra_apps, existing_app_roles } = self;
+        for app in apps.iter_mut() {
+            if let Some(set_roles) = existing_app_roles.get(&app.app_id) {
+                app.roles.extend(set_roles.clone());
+            }
+        }
+        apps.extend(extra_apps);
+    }
+}
+
 impl IamAccountServ {
     /// if add_req.status is None.default is RbumCertStatusKind::Enabled
     pub async fn add_account_agg(add_req: &IamAccountAggAddReq, is_ignore_check_sk: bool, funs: &TardisFunsInst, ctx: &TardisContext) -> TardisResult<String> {
@@ -1161,20 +1182,24 @@ impl IamAccountServ {
     /// 获取账号在所有项目组下的应用列表
     ///
     /// 查询账号关联的所有 Apps 类型的 Set（排除有层级关系的），
-    /// 获取每个 Set 中的应用信息，过滤掉已在 `existing_app_ids` 中的应用。
+    /// 获取每个 Set 中的应用信息：
+    /// - 不在 `existing_app_ids` 中的应用作为新增应用返回；
+    /// - 已在 `existing_app_ids` 中的应用只返回产品组推导出的角色，由调用方与原有角色取并集。
     /// 若关联的 Set 中存在平台层 Set，则默认拥有各租户 Set 下全部应用的权限。
     pub async fn get_account_apps_from_all_sets(
         account_id: &str,
         existing_app_ids: &HashSet<String>,
         funs: &TardisFunsInst,
         ctx: &TardisContext,
-    ) -> TardisResult<Vec<IamAccountAppInfoResp>> {
+    ) -> TardisResult<IamAccountAppsFromSetsResp> {
         let sets = IamSetServ::find_sets_by_account_id_and_kind(account_id, &IamSetKind::Apps, funs, ctx).await?;
         let mut seen_ids = HashSet::new();
         let sets: Vec<_> = sets.into_iter().filter(|set| !set.own_paths.contains('/')).filter(|set| seen_ids.insert(set.id.clone())).collect();
         let has_platform_set = IamSetServ::account_has_platform_apps_auth(account_id, funs, ctx).await?;
 
-        let mut apps = Vec::new();
+        let mut apps: Vec<IamAccountAppInfoResp> = Vec::new();
+        let mut app_indexes: HashMap<String, usize> = HashMap::new();
+        let mut existing_app_roles: HashMap<String, HashMap<String, String>> = HashMap::new();
         let apps_set_roles = IamSetServ::load_apps_set_account_roles(account_id, funs, ctx).await?;
         let app_read_role_id = funs.iam_basic_role_app_read_id();
 
@@ -1213,8 +1238,14 @@ impl IamAccountServ {
             let set_account_roles = apps_set_roles.resolve(&set.id, &app_read_role_id);
             for (app_id, app_name) in app_items {
                 if existing_app_ids.contains(&app_id) {
+                    existing_app_roles.entry(app_id).or_default().extend(set_account_roles.clone());
                     continue;
                 }
+                if let Some(app_index) = app_indexes.get(&app_id) {
+                    apps[*app_index].roles.extend(set_account_roles.clone());
+                    continue;
+                }
+                app_indexes.insert(app_id.clone(), apps.len());
                 apps.push(IamAccountAppInfoResp {
                     app_id: app_id.clone(),
                     app_name: app_name.clone(),
@@ -1227,6 +1258,6 @@ impl IamAccountServ {
             }
         }
 
-        Ok(apps)
+        Ok(IamAccountAppsFromSetsResp { extra_apps: apps, existing_app_roles })
     }
 }

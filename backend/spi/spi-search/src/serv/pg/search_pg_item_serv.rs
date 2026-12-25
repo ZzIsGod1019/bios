@@ -820,13 +820,20 @@ fn package_query(
 
     if let Some(kinds) = query.kinds {
         if !kinds.is_empty() {
-            where_fragments.push(format!(
-                "{}.kind = ANY (ARRAY[{}])",
-                table_alias_name,
-                (0..kinds.len()).map(|idx| format!("${}", sql_vals.len() + idx + 1)).collect::<Vec<String>>().join(",")
-            ));
-            for kind in kinds {
-                sql_vals.push(Value::from(kind.to_string()));
+            if kinds.len() == 1 {
+                // 单值时退化为普通等值条件，避免 `= ANY(ARRAY[$n])` 被规划器当作非常量数组的 ScalarArrayOpExpr 处理，
+                // 从而让 kind 上的 btree 索引以最常规的 Index Cond 命中，并获得等值条件的选择率估算与路径优化。
+                sql_vals.push(Value::from(kinds[0].clone()));
+                where_fragments.push(format!("{}.kind = ${}", table_alias_name, sql_vals.len()));
+            } else {
+                where_fragments.push(format!(
+                    "{}.kind = ANY (ARRAY[{}])",
+                    table_alias_name,
+                    (0..kinds.len()).map(|idx| format!("${}", sql_vals.len() + idx + 1)).collect::<Vec<String>>().join(",")
+                ));
+                for kind in kinds {
+                    sql_vals.push(Value::from(kind.to_string()));
+                }
             }
         }
     }

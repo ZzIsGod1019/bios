@@ -1907,6 +1907,34 @@ impl IamSetServ {
             // 被只读角色裁掉的资源不再返回，即使默认角色也绑定了它
             res_ids.retain(|id| !denied_res_ids.contains(id));
         }
+        // 非平台层（own_paths 非空）需要过滤掉 show_scope = platform 的资源
+        if !ctx.own_paths.is_empty() {
+            let query_res_ids = res_ids.iter().filter(|id| !id.is_empty()).cloned().collect_vec();
+            if !query_res_ids.is_empty() {
+                let platform_res_ids = IamResServ::find_items(
+                    &IamResFilterReq {
+                        basic: RbumBasicFilterReq {
+                            ids: Some(query_res_ids),
+                            with_sub_own_paths: true,
+                            own_paths: Some("".to_string()),
+                            ignore_scope: true,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                    None,
+                    None,
+                    funs,
+                    &global_ctx,
+                )
+                .await?
+                .into_iter()
+                .filter(|res| res.show_scope == IamResShowScope::Platform)
+                .map(|res| res.id)
+                .collect::<HashSet<String>>();
+                res_ids.retain(|id| !platform_res_ids.contains(id));
+            }
+        }
         let mut filter = RbumSetTreeFilterReq {
             fetch_cate_item: true,
             hide_cate_with_empty_item: true,
@@ -2495,7 +2523,7 @@ impl IamSetServ {
     }
 
     pub async fn find_flat_set_items(set_id: &str, item_id: &str, with_sub: bool, funs: &TardisFunsInst, ctx: &TardisContext) -> TardisResult<HashMap<String, String>> {
-        let items = Self::find_set_items(Some(set_id.to_string()), None, Some(item_id.to_string()), None, with_sub, None, funs, ctx).await?;
+        let items = Self::find_set_items(Some(set_id.to_string()), None, Some(item_id.to_string()), None, with_sub, Some(true), funs, ctx).await?;
         let items = items
             .into_iter()
             .map(|item| {

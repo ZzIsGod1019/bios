@@ -612,7 +612,8 @@ impl FlowCiInstApi {
                 main: main.0,
                 current_state_id: current_state_id.0,
                 current_state_sys_kind: current_state_sys_kind.0,
-                rel_business_obj_ids: rel_business_obj_id.0.map(|id| vec![id]),
+                rel_business_obj_ids: rel_business_obj_id.0.map(|v| v.split(',').map(|s| s.to_string()).collect_vec()),
+                is_child: is_child.0,
                 with_sub: with_sub.0,
                 ..Default::default()
             },
@@ -682,7 +683,7 @@ impl FlowCiInstApi {
         let mut funs = flow_constants::get_tardis_inst();
         check_without_owner_and_unsafe_fill_ctx(request, &funs, &mut ctx.0)?;
         if modify_req.0.state_id.is_empty() {
-            return Err(funs.err().bad_request("flow_inst", "unsafe_modify_state", "state_id is required", "400-flow-inst-state-id-required").into());
+            return Err(TardisError::custom("400-flow-inst-state-id-required", "state_id is required", "").into());
         }
         let filter = &modify_req.0.filter;
         let has_condition = filter.ids.as_ref().is_some_and(|ids| !ids.is_empty())
@@ -693,10 +694,7 @@ impl FlowCiInstApi {
             || filter.flow_version_id.is_some()
             || filter.current_state_id.is_some();
         if !has_condition {
-            return Err(funs
-                .err()
-                .bad_request("flow_inst", "unsafe_modify_state", "filter requires at least one condition", "400-flow-inst-filter-required")
-                .into());
+            return Err(TardisError::custom("400-flow-inst-filter-required", "filter requires at least one condition", "").into());
         }
         funs.begin().await?;
         FlowInstServ::unsafe_modify_state(&modify_req.0.filter, &modify_req.0.state_id, &funs, &ctx.0).await?;

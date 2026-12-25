@@ -1526,6 +1526,44 @@ impl FlowInstServ {
         Ok(rows.into_iter().map(|r| r.rel_business_obj_id).collect())
     }
 
+    /// 在给定的业务对象 ID 与 tag 组合中，筛选出仍存在「非主流程且未结束」实例的组合
+    pub async fn find_rel_business_obj_tag_pairs_with_unfinished_non_main_inst(
+        rel_business_obj_ids: Vec<String>,
+        tags: Vec<String>,
+        funs: &TardisFunsInst,
+        ctx: &TardisContext,
+    ) -> TardisResult<HashSet<(String, String)>> {
+        if rel_business_obj_ids.is_empty() || tags.is_empty() {
+            return Ok(HashSet::new());
+        }
+        #[derive(sea_orm::FromQueryResult)]
+        struct FlowInstRelBizIdTagResult {
+            rel_business_obj_id: String,
+            tag: String,
+        }
+        let mut query = Query::select();
+        Self::package_ext_query(
+            &mut query,
+            &FlowInstFilterReq {
+                with_sub: Some(true),
+                rel_business_obj_ids: Some(rel_business_obj_ids),
+                tags: Some(tags),
+                main: Some(false),
+                finish: Some(false),
+                ..Default::default()
+            },
+            funs,
+            ctx,
+        )
+        .await?;
+        query.clear_selects().columns([
+            (flow_inst::Entity, flow_inst::Column::RelBusinessObjId),
+            (flow_inst::Entity, flow_inst::Column::Tag),
+        ]);
+        let rows = funs.db().find_dtos::<FlowInstRelBizIdTagResult>(&query).await?;
+        Ok(rows.into_iter().map(|r| (r.rel_business_obj_id, r.tag)).collect())
+    }
+
     pub async fn get_inst_ids_by_rel_business_obj_id(
         rel_business_obj_ids: Vec<String>,
         main: bool,
@@ -3657,7 +3695,10 @@ impl FlowInstServ {
             }
         }
         let mut filter = filter.clone();
-        filter.not_in_state_id = Some(vec![state_id.to_string()]);
+        let not_in_state_id = filter.not_in_state_id.get_or_insert_with(Vec::new);
+        if !not_in_state_id.iter().any(|id| id.as_str() == state_id) {
+            not_in_state_id.push(state_id.to_string());
+        }
         let insts = Self::find_items(&filter, funs, ctx).await?;
         let inst_ids = insts.iter().map(|inst| inst.id.clone()).collect_vec();
         let mut update_statement = Query::update();

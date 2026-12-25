@@ -108,6 +108,8 @@ pub enum LogParamOp {
     Delete,
     // 切换状态
     SwitchState,
+    // 后置动作子项状态变更
+    PostActionChildStateChange,
     // 后置动作未生效
     PostActionNotEffective,
 }
@@ -126,6 +128,7 @@ impl From<LogParamOp> for String {
             LogParamOp::Review => "REVIEW".to_string(),
             LogParamOp::Delete => "DELETE".to_string(),
             LogParamOp::SwitchState => "SWITCH_STATE".to_string(),
+            LogParamOp::PostActionChildStateChange => "POST_ACTION_CHILD_STATE_CHANGE".to_string(),
             LogParamOp::PostActionNotEffective => "POST_ACTION_NOT_EFFECTIVE".to_string(),
         }
     }
